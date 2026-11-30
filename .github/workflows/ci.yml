@@ -380,11 +380,15 @@ jobs:
                       )
 
           mensaje = (
-              "ALCANCE VALIDADO\n"
-              "Objetivo: http://pai4-juice-shop:3000\n"
-              f"Tipos de alertas: {total_alertas}\n"
+              "ALCANCE VALIDADO
+"
+              "Objetivo: http://pai4-juice-shop:3000
+"
+              f"Tipos de alertas: {total_alertas}
+"
               "Todos los hallazgos del informe "
-              "pertenecen a Juice Shop.\n"
+              "pertenecen a Juice Shop.
+"
           )
 
           print(mensaje)
@@ -432,7 +436,7 @@ jobs:
 
   defectdojo:
     name: Importar resultados en DefectDojo
-    needs: [build-sast, build-sca, dast]
+    needs: [build-sast, build-sca, build-iac, dast]
     if: >-
       !cancelled() &&
       github.ref == 'refs/heads/main' &&
@@ -440,6 +444,7 @@ jobs:
        github.event_name == 'workflow_dispatch') &&
       needs.build-sast.result == 'success' &&
       needs.build-sca.result == 'success' &&
+      needs.build-iac.result == 'success' &&
       (needs.dast.result == 'success' ||
        needs.dast.result == 'failure')
     runs-on: [self-hosted, Linux, X64, defectdojo]
@@ -451,6 +456,7 @@ jobs:
           rm -rf evidencias-dast-quality-gate
           rm -rf informe-sast-semgrep
           rm -rf informe-sca-dependency-check
+          rm -rf informe-iac-trivy
           rm -f respuesta-*.json
 
       - name: Descargar evidencias DAST
@@ -471,6 +477,12 @@ jobs:
           name: informe-sca-dependency-check
           path: informe-sca-dependency-check
 
+      - name: Descargar informe IaC - Trivy
+        uses: actions/download-artifact@v4
+        with:
+          name: informe-iac-trivy
+          path: informe-iac-trivy
+
       - name: Comprobar informes
         run: |
           set -euo pipefail
@@ -479,11 +491,14 @@ jobs:
           test -s informe-sast-semgrep/semgrep-report.json
           test -s informe-sca-dependency-check/dependency-check-report.xml
 
-          echo "Los tres informes están disponibles."
+          test -s informe-iac-trivy/trivy-report.json
+
+          echo "Los cuatro informes están disponibles."
           ls -lh \
             evidencias-dast-quality-gate/zap-reports/zap-report.xml \
             informe-sast-semgrep/semgrep-report.json \
-            informe-sca-dependency-check/dependency-check-report.xml
+            informe-sca-dependency-check/dependency-check-report.xml \
+            informe-iac-trivy/trivy-report.json
 
       - name: Importar análisis en DefectDojo
         env:
@@ -552,3 +567,9 @@ jobs:
             "informe-sca-dependency-check/dependency-check-report.xml" \
             "PAI4 - Dependency-Check - ${SUFIJO}" \
             "respuesta-sca.json"
+
+          importar \
+            "Trivy Scan" \
+            "informe-iac-trivy/trivy-report.json" \
+            "PAI4 - Trivy - ${SUFIJO}" \
+            "respuesta-trivy.json"
