@@ -362,20 +362,29 @@ jobs:
           docker rm -f pai4-juice-shop || true
           docker network rm pai4-net || true
 
+
   defectdojo:
     name: Importar resultados en DefectDojo
-    needs: dast
+    needs: [build-sast, build-sca, dast]
     if: >-
       !cancelled() &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' ||
-       github.event_name == 'workflow_dispatch')
+       github.event_name == 'workflow_dispatch') &&
+      needs.build-sast.result == 'success' &&
+      needs.build-sca.result == 'success' &&
+      (needs.dast.result == 'success' ||
+       needs.dast.result == 'failure')
     runs-on: [self-hosted, Linux, X64, defectdojo]
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Limpiar restos de ejecuciones anteriores
-        run: rm -rf evidencias-dast-quality-gate respuesta-defectdojo.json
+        run: |
+          rm -rf evidencias-dast-quality-gate
+          rm -rf informe-sast-semgrep
+          rm -rf informe-sca-dependency-check
+          rm -f respuesta-*.json
 
       - name: Descargar evidencias DAST
         uses: actions/download-artifact@v4
@@ -383,10 +392,31 @@ jobs:
           name: evidencias-dast-quality-gate
           path: evidencias-dast-quality-gate
 
-      - name: Comprobar informe XML
+      - name: Descargar informe SAST
+        uses: actions/download-artifact@v4
+        with:
+          name: informe-sast-semgrep
+          path: informe-sast-semgrep
+
+      - name: Descargar informe SCA
+        uses: actions/download-artifact@v4
+        with:
+          name: informe-sca-dependency-check
+          path: informe-sca-dependency-check
+
+      - name: Comprobar informes
         run: |
+          set -euo pipefail
+
           test -s evidencias-dast-quality-gate/zap-reports/zap-report.xml
-          echo "Informe XML encontrado"
+          test -s informe-sast-semgrep/semgrep-report.json
+          test -s informe-sca-dependency-check/dependency-check-report.xml
+
+          echo "Los tres informes están disponibles."
+          ls -lh \
+            evidencias-dast-quality-gate/zap-reports/zap-report.xml \
+            informe-sast-semgrep/semgrep-report.json \
+            informe-sca-dependency-check/dependency-check-report.xml
 
       - name: Importar análisis en DefectDojo
         env:
@@ -400,32 +430,58 @@ jobs:
             exit 1
           fi
 
-          TEST_TITLE="PAI4 - ZAP - Run ${GITHUB_RUN_NUMBER} - Attempt ${GITHUB_RUN_ATTEMPT} - ${GITHUB_SHA:0:7}"
+          importar() {
+            local tipo="$1"
+            local archivo="$2"
+            local titulo="$3"
+            local respuesta="$4"
 
-          curl --fail-with-body -sS -X POST \
-            "${DD_URL}/api/v2/import-scan/" \
-            -H "Authorization: Token ${DD_API_KEY}" \
-            -F "scan_type=ZAP Scan" \
-            -F "engagement=1" \
-            -F "test_title=${TEST_TITLE}" \
-            -F "file=@evidencias-dast-quality-gate/zap-reports/zap-report.xml" \
-            -o respuesta-defectdojo.json
+            echo "Importando: $tipo"
 
-          python3 - <<'PY'
+            curl --fail-with-body -sS -X POST \
+              "${DD_URL}/api/v2/import-scan/" \
+              -H "Authorization: Token ${DD_API_KEY}" \
+              -F "scan_type=${tipo}" \
+              -F "engagement=1" \
+              -F "test_title=${titulo}" \
+              -F "file=@${archivo}" \
+              -o "${respuesta}"
+
+            python3 - "${respuesta}" <<'PY'
           import json
+          import sys
           from pathlib import Path
 
           respuesta = json.loads(
-              Path("respuesta-defectdojo.json").read_text()
+              Path(sys.argv[1]).read_text(encoding="utf-8")
           )
 
           test_id = respuesta.get("test_id")
-
           if not test_id:
               raise SystemExit(
-                  "ERROR: DefectDojo no ha devuelto un test_id válido"
+                  f"ERROR: DefectDojo no devolvió un test_id: {respuesta}"
               )
 
           print(f"Importación correcta. Test ID: {test_id}")
-          print(f"Hallazgos importados: {respuesta.get('statistics', {}).get('after', {}).get('total', {}).get('total', 'No disponible')}")
           PY
+          }
+
+          SUFIJO="Run ${GITHUB_RUN_NUMBER} - Attempt ${GITHUB_RUN_ATTEMPT} - ${GITHUB_SHA:0:7}"
+
+          importar \
+            "ZAP Scan" \
+            "evidencias-dast-quality-gate/zap-reports/zap-report.xml" \
+            "PAI4 - ZAP - ${SUFIJO}" \
+            "respuesta-zap.json"
+
+          importar \
+            "Semgrep JSON Report" \
+            "informe-sast-semgrep/semgrep-report.json" \
+            "PAI4 - Semgrep - ${SUFIJO}" \
+            "respuesta-semgrep.json"
+
+          importar \
+            "Dependency Check Scan" \
+            "informe-sca-dependency-check/dependency-check-report.xml" \
+            "PAI4 - Dependency-Check - ${SUFIJO}" \
+            "respuesta-sca.json"
