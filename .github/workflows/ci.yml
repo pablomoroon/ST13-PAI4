@@ -76,7 +76,76 @@ jobs:
           name: informe-sast-semgrep
           path: semgrep-report.json
           retention-days: 30
-          
+
+  build-sca:
+    name: SCA - Dependency-Check (modo aviso)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+
+      # 1. DESCARGAR REPOSITORIO
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      # 2. PREPARAR NODE
+      - name: Preparar Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # 3. GENERAR PACKAGE-LOCK
+      # El repositorio no incluye package-lock.json y Dependency-Check
+      # lo necesita para conocer las versiones exactas de las dependencias
+      - name: Generar package-lock.json
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+
+      # 4. CACHE DE LA BASE DE DATOS NVD
+      # La primera ejecucion descarga toda la base, las siguientes la reutilizan
+      - name: Cache de la base de datos NVD
+        uses: actions/cache@v4
+        with:
+          path: ~/.dc-data
+          key: dc-nvd-${{ github.run_id }}
+          restore-keys: dc-nvd-
+
+      # 5. EJECUTAR DEPENDENCY-CHECK EN MODO AVISO
+      - name: Ejecutar Dependency-Check
+        continue-on-error: true
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: |
+          mkdir -p sca-reports ~/.dc-data
+          chmod 777 sca-reports ~/.dc-data
+
+          # Umbral: CVSS 7 o superior (alta y critica)
+          # Con --failOnCVSS el contenedor termina con codigo 1 si lo supera
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v "$HOME/.dc-data:/usr/share/dependency-check/data" \
+            -v "$PWD/sca-reports:/report" \
+            owasp/dependency-check:latest \
+            --scan /src --project juice-shop \
+            --exclude "**/.git/**" --exclude "**/frontend/**" --exclude "**/test/**" \
+            --format XML --format HTML --format JSON --out /report \
+            --nvdApiKey "$NVD_API_KEY" \
+            --disableYarnAudit --disablePnpmAudit \
+            --failOnCVSS 7
+
+      # 6. COMPROBAR QUE EXISTE EL INFORME
+      # Este paso no va en modo aviso: si falla, el analisis no se ha hecho
+      - name: Comprobar informe SCA
+        run: test -s sca-reports/dependency-check-report.xml
+
+      # 7. GUARDAR INFORME SCA
+      - name: Subir informe SCA
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: informe-sca-dependency-check
+          path: sca-reports/
+          retention-days: 30
+
   dast:
     name: DAST - ZAP y Quality Gate
     runs-on: ubuntu-latest
