@@ -146,6 +146,74 @@ jobs:
           path: sca-reports/
           retention-days: 30
 
+  build-iac:
+    name: IaC - Trivy (modo aviso)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+
+      # 1. DESCARGAR REPOSITORIO
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      # 2. EJECUTAR TRIVY
+      # Version fijada: latest y 0.69.4 a 0.69.6 se publicaron con malware en marzo de 2026
+      # Se excluyen los retos de Juice Shop (data/static) y los tests, igual que en Semgrep
+      - name: Ejecutar Trivy
+        run: |
+          mkdir -p iac-reports
+          chmod 777 iac-reports
+
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/iac-reports:/report" \
+            -w /src \
+            aquasec/trivy:0.69.3 \
+            config . \
+            --skip-dirs data/static \
+            --skip-dirs test \
+            --format json --output /report/trivy-report.json
+
+          test -s iac-reports/trivy-report.json
+
+      # 3. QUALITY GATE EN MODO AVISO
+      - name: Quality gate IaC (modo aviso)
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import json, sys
+
+          datos = json.load(open("iac-reports/trivy-report.json"))
+
+          fallos = [
+              (r["Target"], m)
+              for r in datos.get("Results", [])
+              for m in (r.get("Misconfigurations") or [])
+              if m.get("Status") == "FAIL"
+          ]
+
+          # Umbral: al menos una configuracion incorrecta alta o critica
+          altas = [(t, m) for t, m in fallos if m["Severity"] in ("HIGH", "CRITICAL")]
+
+          print(f"Configuraciones incorrectas: {len(fallos)} | Severidad alta o critica: {len(altas)}")
+
+          for t, m in altas[:20]:
+              print(f'- [{m["Severity"]}] {m["ID"]} {m["Title"]} -> {t}')
+
+          # Codigo 1: el paso falla pero el pipeline continua (modo aviso)
+          sys.exit(1 if altas else 0)
+          PY
+
+      # 4. GUARDAR INFORME IAC
+      - name: Subir informe IaC
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: informe-iac-trivy
+          path: iac-reports/
+          retention-days: 30
+
   dast:
     name: DAST - ZAP y Quality Gate
     runs-on: ubuntu-latest
@@ -361,7 +429,6 @@ jobs:
         run: |
           docker rm -f pai4-juice-shop || true
           docker network rm pai4-net || true
-
 
   defectdojo:
     name: Importar resultados en DefectDojo
