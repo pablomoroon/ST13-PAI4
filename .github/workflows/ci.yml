@@ -12,6 +12,71 @@ permissions:
   contents: read
 
 jobs:
+  build-sast:
+    name: SAST - Semgrep (modo aviso)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+
+      # 1. DESCARGAR REPOSITORIO
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      # 2. INSTALAR SEMGREP
+      - name: Instalar Semgrep
+        run: pipx install semgrep
+
+      # 3. EJECUTAR SEMGREP
+      - name: Ejecutar Semgrep
+        run: |
+          # Reglas para JavaScript y TypeScript, OWASP Top 10 y secretos
+          # Se excluyen recursos estaticos y tests para reducir ruido
+          # El "|| true" evita que Semgrep detenga el job por sus propios
+          # hallazgos, el quality gate se evalua en el paso siguiente
+          semgrep scan \
+            --config p/javascript --config p/typescript \
+            --config p/owasp-top-ten --config p/secrets \
+            --exclude frontend/src/assets --exclude test --exclude data/static \
+            --json --output semgrep-report.json || true
+
+          # Comprobar que se ha generado el informe
+          test -s semgrep-report.json
+
+      # 4. QUALITY GATE EN MODO AVISO
+      - name: Quality gate SAST (modo aviso)
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import json, sys
+
+          res = json.load(open("semgrep-report.json"))["results"]
+
+          # Umbral: al menos un hallazgo de severidad alta
+          altas = [
+              r for r in res
+              if r["extra"]["severity"] in ("ERROR", "HIGH", "CRITICAL")
+          ]
+
+          print(f"Hallazgos totales: {len(res)} | Severidad alta: {len(altas)}")
+
+          # Mostrar solo los 20 primeros para no saturar el log
+          for r in altas[:20]:
+              print(f'- {r["check_id"]} -> {r["path"]}:{r["start"]["line"]}')
+
+          # Codigo 1: el paso falla pero el pipeline continua (modo aviso)
+          sys.exit(1 if altas else 0)
+          PY
+
+      # 5. GUARDAR INFORME SAST
+      - name: Subir informe SAST
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: informe-sast-semgrep
+          path: semgrep-report.json
+          retention-days: 30
+          
   dast:
     name: DAST - ZAP y Quality Gate
     runs-on: ubuntu-latest
