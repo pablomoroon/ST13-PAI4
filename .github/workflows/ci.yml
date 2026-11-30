@@ -12,6 +12,140 @@ permissions:
   contents: read
 
 jobs:
+  build-sast:
+    name: SAST - Semgrep (modo aviso)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+
+      # 1. DESCARGAR REPOSITORIO
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      # 2. INSTALAR SEMGREP
+      - name: Instalar Semgrep
+        run: pipx install semgrep
+
+      # 3. EJECUTAR SEMGREP
+      - name: Ejecutar Semgrep
+        run: |
+          # Reglas para JavaScript y TypeScript, OWASP Top 10 y secretos
+          # Se excluyen recursos estaticos y tests para reducir ruido
+          # El "|| true" evita que Semgrep detenga el job por sus propios
+          # hallazgos, el quality gate se evalua en el paso siguiente
+          semgrep scan \
+            --config p/javascript --config p/typescript \
+            --config p/owasp-top-ten --config p/secrets \
+            --exclude frontend/src/assets --exclude test --exclude data/static \
+            --json --output semgrep-report.json || true
+
+          # Comprobar que se ha generado el informe
+          test -s semgrep-report.json
+
+      # 4. QUALITY GATE EN MODO AVISO
+      - name: Quality gate SAST (modo aviso)
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import json, sys
+
+          res = json.load(open("semgrep-report.json"))["results"]
+
+          # Umbral: al menos un hallazgo de severidad alta
+          altas = [
+              r for r in res
+              if r["extra"]["severity"] in ("ERROR", "HIGH", "CRITICAL")
+          ]
+
+          print(f"Hallazgos totales: {len(res)} | Severidad alta: {len(altas)}")
+
+          # Mostrar solo los 20 primeros para no saturar el log
+          for r in altas[:20]:
+              print(f'- {r["check_id"]} -> {r["path"]}:{r["start"]["line"]}')
+
+          # Codigo 1: el paso falla pero el pipeline continua (modo aviso)
+          sys.exit(1 if altas else 0)
+          PY
+
+      # 5. GUARDAR INFORME SAST
+      - name: Subir informe SAST
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: informe-sast-semgrep
+          path: semgrep-report.json
+          retention-days: 30
+
+  build-sca:
+    name: SCA - Dependency-Check (modo aviso)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+
+      # 1. DESCARGAR REPOSITORIO
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      # 2. PREPARAR NODE
+      - name: Preparar Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # 3. GENERAR PACKAGE-LOCK
+      # El repositorio no incluye package-lock.json y Dependency-Check
+      # lo necesita para conocer las versiones exactas de las dependencias
+      - name: Generar package-lock.json
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+
+      # 4. CACHE DE LA BASE DE DATOS NVD
+      # La primera ejecucion descarga toda la base, las siguientes la reutilizan
+      - name: Cache de la base de datos NVD
+        uses: actions/cache@v4
+        with:
+          path: ~/.dc-data
+          key: dc-nvd-${{ github.run_id }}
+          restore-keys: dc-nvd-
+
+      # 5. EJECUTAR DEPENDENCY-CHECK EN MODO AVISO
+      - name: Ejecutar Dependency-Check
+        continue-on-error: true
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: |
+          mkdir -p sca-reports ~/.dc-data
+          chmod 777 sca-reports ~/.dc-data
+
+          # Umbral: CVSS 7 o superior (alta y critica)
+          # Con --failOnCVSS el contenedor termina con codigo 1 si lo supera
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v "$HOME/.dc-data:/usr/share/dependency-check/data" \
+            -v "$PWD/sca-reports:/report" \
+            owasp/dependency-check:latest \
+            --scan /src --project juice-shop \
+            --exclude "**/.git/**" --exclude "**/frontend/**" --exclude "**/test/**" \
+            --format XML --format HTML --format JSON --out /report \
+            --nvdApiKey "$NVD_API_KEY" \
+            --disableYarnAudit --disablePnpmAudit \
+            --failOnCVSS 7
+
+      # 6. COMPROBAR QUE EXISTE EL INFORME
+      # Este paso no va en modo aviso: si falla, el analisis no se ha hecho
+      - name: Comprobar informe SCA
+        run: test -s sca-reports/dependency-check-report.xml
+
+      # 7. GUARDAR INFORME SCA
+      - name: Subir informe SCA
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: informe-sca-dependency-check
+          path: sca-reports/
+          retention-days: 30
+
   dast:
     name: DAST - ZAP y Quality Gate
     runs-on: ubuntu-latest
