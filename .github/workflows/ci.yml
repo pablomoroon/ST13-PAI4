@@ -380,15 +380,11 @@ jobs:
                       )
 
           mensaje = (
-              "ALCANCE VALIDADO
-"
-              "Objetivo: http://pai4-juice-shop:3000
-"
-              f"Tipos de alertas: {total_alertas}
-"
+              "ALCANCE VALIDADO\n"
+              "Objetivo: http://pai4-juice-shop:3000\n"
+              f"Tipos de alertas: {total_alertas}\n"
               "Todos los hallazgos del informe "
-              "pertenecen a Juice Shop.
-"
+              "pertenecen a Juice Shop.\n"
           )
 
           print(mensaje)
