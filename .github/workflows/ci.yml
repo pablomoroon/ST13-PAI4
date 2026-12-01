@@ -124,7 +124,7 @@ jobs:
             -v "$PWD:/src:ro" \
             -v "$HOME/.dc-data:/usr/share/dependency-check/data" \
             -v "$PWD/sca-reports:/report" \
-            owasp/dependency-check:latest \
+            owasp/dependency-check:13.0.0 \
             --scan /src --project juice-shop \
             --exclude "**/.git/**" --exclude "**/frontend/**" --exclude "**/test/**" \
             --format XML --format HTML --format JSON --out /report \
@@ -287,7 +287,7 @@ jobs:
           docker run --rm \
             --network pai4-net \
             -v "$PWD/zap-reports:/zap/wrk/:rw" \
-            ghcr.io/zaproxy/zaproxy:stable \
+            ghcr.io/zaproxy/zaproxy:2.17.1 \
             zap.sh -cmd -autorun /zap/wrk/zap-plan.yaml \
             2>&1 | tee zap-reports/zap-console.log
 
@@ -523,6 +523,7 @@ jobs:
               -F "scan_type=${tipo}" \
               -F "engagement=1" \
               -F "test_title=${titulo}" \
+              -F "close_old_findings=true" \
               -F "file=@${archivo}" \
               -o "${respuesta}"
 
