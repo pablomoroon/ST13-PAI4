@@ -216,6 +216,7 @@ jobs:
 
   dast:
     name: DAST - ZAP y Quality Gate
+    needs: [build-sast, build-sca, build-iac]
     runs-on: ubuntu-latest
     timeout-minutes: 50
 
